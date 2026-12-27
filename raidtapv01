@@ -1,6 +1,6 @@
--- RaidTap 1.1 | Android (Delta) / PC (Potassium) | UI-only, experimental.
+-- RaidTap 1.2 | Android (Delta) / PC (Potassium) | UI-only, experimental.
 -- Run inside the match. Reads the visible raid dial only. No network calls.
--- Controls: AUTO / VIEW / OFF, lead - or +, input method, X unload.
+-- Controls: Drag title or sidebar, minimize (-), expand (+), unload (X).
 -- A sent input does not confirm that the game accepted the tap.
 local mode = "AUTO"
 local lead = 12 -- milliseconds
@@ -34,57 +34,260 @@ local function clear()
     links={}
 end
 on(screen.Destroying,clear)
-local bar=Instance.new("Frame")
-bar.Size=UDim2.fromOffset(248,58)
-bar.Position=UDim2.new(1,-255,0,6)
-bar.BackgroundColor3=Color3.fromRGB(18,23,32)
-bar.BackgroundTransparency=.08
-bar.BorderSizePixel=0
-bar.Parent=screen
-local function box(x,y,w,h,button)
-    local o=Instance.new(button and "TextButton" or "TextLabel")
-    o.Position=UDim2.fromOffset(x,y)
-    o.Size=UDim2.fromOffset(w,h)
-    o.BackgroundColor3=Color3.fromRGB(42,53,71)
-    o.BackgroundTransparency=button and .06 or 1
-    o.BorderSizePixel=0
-    o.Font=Enum.Font.GothamMedium
-    o.TextSize=12
-    o.TextColor3=Color3.fromRGB(235,240,250)
-    o.Text=""
-    o.Parent=bar
+-- Keep the outer position in physical screen pixels. Only scale the artwork.
+screen.ZIndexBehavior=Enum.ZIndexBehavior.Sibling
+local function create(kind,parent,name,props)
+    local o=Instance.new(kind)
+    o.Name=name
+    for key,v in pairs(props or {}) do o[key]=v end
+    o.Parent=parent
     return o
 end
-local toggle=box(4,4,54,29,true)
-local minus=box(61,4,29,29,true)
-local value=box(91,4,41,29,false)
-local plus=box(133,4,29,29,true)
-local method=box(165,4,50,29,true)
-local quit=box(218,4,26,29,true)
-local status=box(2,34,244,22,false)
-minus.Text="-"; plus.Text="+"; quit.Text="X"
+local rgb=Color3.fromRGB
+local off=UDim2.fromOffset
+local white,ink,sub=rgb(250,250,251),rgb(219,221,226),rgb(183,188,198)
+local panel,side,card=rgb(49,52,58),rgb(46,48,52),rgb(63,68,77)
+local orange=rgb(255,111,46)
+local function rect(parent,name,x,y,w,h,bg,round,kind)
+    local o=create(kind or "Frame",parent,name,{
+        Position=off(x,y),Size=off(w,h),BackgroundColor3=bg or panel,
+        BackgroundTransparency=bg and 0 or 1, BorderSizePixel=0
+    })
+    if kind=="TextButton" then o.Text="";o.AutoButtonColor=false end
+    if round then create("UICorner",o,"Corners",{CornerRadius=UDim.new(0,round)}) end
+    return o
+end
+local function text(parent,name,str,x,y,w,h,size,color,bold,align)
+    local o=rect(parent,name,x,y,w,h,nil,nil,"TextLabel")
+    o.Text=str;o.TextSize=size;o.TextColor3=color or ink
+    o.Font=bold and Enum.Font.GothamBold or Enum.Font.Gotham
+    o.TextXAlignment=align or Enum.TextXAlignment.Left
+    return o
+end
+local function button(p,n,x,y,w,h,bg,round)
+    return rect(p,n,x,y,w,h,bg,round,"TextButton")
+end
+local mid,right=Enum.TextXAlignment.Center,Enum.TextXAlignment.Right
+local W,H,S=620,374,177
+local bounds=rect(screen,"Bounds",0,0,0,0)
+bounds.Size=UDim2.fromScale(1,1)
+local anchor=rect(bounds,"Anchor",0,0,0,0)
+local win=rect(anchor,"Window",0,0,W,H,panel,5)
+win.Active=true
+local scale=create("UIScale",win,"Scale",{Scale=1})
+local nav=rect(win,"Sidebar",0,0,S,H,side,5)
+rect(nav,"Divider",S-1,0,2,H,rgb(39,42,47))
+local dragTitle=rect(nav,"Title",0,0,S-1,74)
+dragTitle.Active=true
+text(dragTitle,"Brand","RAID TAP",17,13,132,29,21,white,true)
+text(dragTitle,"Subtitle","Meme Defense   v1.2",18,40,152,19,12,sub)
+for i=0,1 do
+    for j=0,2 do rect(dragTitle,"Grip",151+6*i,26+j*6,3,3,sub,2) end
+end
+local tabs={}
+for i,name in ipairs({"Controls","Statistics"}) do
+    local b=button(nav,name,0,74+(i-1)*43,S-1,43,side)
+    tabs[i]=b
+    text(b,"Label",name,42,0,130,43,14,white)
+    if i==1 then
+        for j=0,1 do
+            rect(b,"Guide",17,16+j*10,16,2,white,1)
+            rect(b,"Knob",19+j*7,14+j*10,5,6,white,2)
+        end
+    else
+        for j=0,2 do rect(b,"Column",17+6*j,24-j*5,4,6+j*5,ink,1) end
+    end
+end
+local dragSide=rect(nav,"Grab",0,160,S-1,H-215)
+dragSide.Active=true
+local modeDot=rect(dragSide,"ModeDot",18,H-248,8,8,orange,4)
+local modeLabel=text(dragSide,"Mode","AUTO",34,H-254,127,20,12,ink,true)
+local minimize=button(nav,"Minimize",12,H-51,73,39,card,4)
+local close=button(nav,"Close",91,H-51,73,39,card,4)
+rect(minimize,"Dash",29,19,15,2,white,1)
+for _,rot in ipairs({45,-45}) do rect(close,"Cross",29,19,15,2,white,1).Rotation=rot end
+local cw=W-S-40
+local main=rect(win,"Main",S+20,20,cw,H-40)
+local stats=rect(win,"Stats",S+20,20,cw,H-40)
+local function row(page,n,y,h,clickable)
+    return rect(page,n,0,y,cw,h,card,4,clickable and "TextButton" or "Frame")
+end
+local function caption(r,label,col)
+    rect(r,"Dot",14,17,10,10,col or ink,5)
+    return text(r,"Label",label,34,0,cw-148,44,14,col or ink)
+end
+local selectInput=row(main,"InputMethod",0,44,true)
+caption(selectInput,"Input method")
+local method=text(selectInput,"Method","Auto",cw-137,0,94,44,14,white,false,right)
+local chevrons={}
+for i=1,2 do
+    chevrons[i]=rect(selectInput,"Chevron",cw-34+(i-1)*6,21,9,2,ink,1)
+end
+local message=row(main,"Status",56,44)
+local status=text(message,"Message","",14,0,cw-28,44,14,ink)
+rect(main,"Rule",0,113,cw,3,card)
+local function switch(n,label,y)
+    local b=row(main,n,y,44,true)
+    caption(b,label)
+    local track=rect(b,"Track",cw-53,16,32,12,sub,8)
+    local knob=rect(track,"Knob",-1,-3,18,18,white,9)
+    return b,function(active)
+        track.BackgroundColor3=active and orange or rgb(127,133,146)
+        knob.Position=off(active and 15 or -1,-3)
+    end
+end
+local auto,setAuto=switch("AutoTap","Auto TAP",129)
+local timing=row(main,"Timing",185,94)
+caption(timing,"Timing offset",orange)
+local value=text(timing,"Value","",cw-157,0,64,44,14,orange,false,right)
+local minus=button(timing,"Less",cw-87,2,40,38)
+local plus=button(timing,"More",cw-45,2,40,38)
+rect(minus,"Minus",14,19,12,2,ink,1)
+rect(plus,"Plus",14,19,12,2,ink,1)
+rect(plus,"Plus",19,14,2,12,ink,1)
+local track=rect(timing,"Rail",16,47,cw-32,3,ink,1)
+local fill=rect(track,"Fill",0,0,0,3,orange,1)
+local knob=rect(track,"Thumb",-6,-5,13,13,orange,7)
+local slide=rect(timing,"Slide",0,40,cw,31)
+slide.Active=true
+text(timing,"Help","Increase if late. Decrease if early.",14,63,cw-28,26,13,sub)
+local preview,setPreview=switch("Preview","Preview only",290)
+local menu=rect(main,"Choices",0,48,cw,172,rgb(38,41,47),4)
+menu.Active=true;menu.Visible=false;menu.ZIndex=10
+local items={}
+for i,name in ipairs(methods) do
+    local b=button(menu,name,4,4+(i-1)*41,cw-8,40,card,3)
+    text(b,"Option",name,15,0,cw-32,40,14,white)
+    items[i]=b
+end
+local metrics={}
+for i,name in ipairs({"HIT","MISS","Hit rate","Total checks"}) do
+    local r=row(stats,name,(i-1)*55,44)
+    caption(r,name,i==1 and orange or ink)
+    metrics[i]=text(r,"Value","0",cw-138,0,122,44,16,white,true,right)
+end
+text(stats,"Note","Counts results shown by the game while active.",0,222,cw,34,13,sub)
+local reset=row(stats,"Reset",290,44,true)
+text(reset,"Label","Reset counters",0,0,cw,44,14,orange,true,mid)
+local mini=rect(anchor,"Compact",0,0,212,46,side,5)
+local miniScale=create("UIScale",mini,"Scale",{Scale=1})
+local miniDrag=rect(mini,"Grab",0,0,164,46)
+miniDrag.Active=true
+rect(miniDrag,"Accent",0,0,4,46,orange,2)
+text(miniDrag,"Title","RAID TAP",13,3,90,22,14,white,true)
+local compactMode=text(miniDrag,"Mode","",95,3,62,22,12,orange,true,right)
+local compactCount=text(miniDrag,"Count","",13,23,146,19,12,sub)
+local restore=button(mini,"Restore",167,4,41,38,card,4)
+rect(restore,"Plus",14,18,14,2,white,1)
+rect(restore,"Plus",20,12,2,14,white,1)
+
+local collapsed=false
+local px,py,bw,bh=nil,nil,0,0
+local gesture=nil
+local function move(x,y)
+    local size=bounds.AbsoluteSize
+    px=math.max(0,math.min(math.max(0,size.X-bw),x))
+    py=math.max(0,math.min(math.max(0,size.Y-bh),y))
+    anchor.Position=off(math.floor(px),math.floor(py))
+end
+local function resize()
+    local size=bounds.AbsoluteSize
+    if size.X<2 or size.Y<2 then return end
+    gesture=nil
+    local s=math.max(.01,math.min(1,(size.X-12)/W,(size.Y-12)/H))
+    local small=math.max(.01,math.min(1,(size.X-8)/212,(size.Y-8)/46))
+    scale.Scale=s; miniScale.Scale=small
+    bw=collapsed and 212*small or W*s
+    bh=collapsed and 46*small or H*s
+    move(px or (size.X-bw)*.5,py or (size.Y-bh)*.5)
+end
+local function setMenu(open)
+    menu.Visible=open
+    chevrons[1].Rotation=open and -42 or 42
+    chevrons[2].Rotation=open and 42 or -42
+end
+local function compact(state)
+    collapsed=state;win.Visible=not state;mini.Visible=state
+    setMenu(false);resize()
+end
+local function page(index)
+    setMenu(false)
+    main.Visible=index==1;stats.Visible=index==2
+    for i,b in ipairs(tabs) do b.BackgroundColor3=i==index and orange or side end
+end
 local function repaint()
-    toggle.Text=mode
-    toggle.BackgroundColor3=mode=="AUTO" and Color3.fromRGB(17,118,88) or Color3.fromRGB(62,75,95)
-    value.Text=lead.."ms"
+    local selected=mode=="AUTO" and orange or sub
+    modeDot.BackgroundColor3=selected;modeLabel.Text=mode
+    compactMode.Text=mode;compactMode.TextColor3=selected
+    setAuto(mode=="AUTO");setPreview(mode=="VIEW")
     method.Text=methods[choice]
+    for i,b in ipairs(items) do b.BackgroundColor3=i==choice and orange or card end
+    value.Text=lead.." ms"
+    fill.Size=UDim2.new(lead/80,0,1,0)
+    knob.Position=UDim2.new(lead/80,-6,0,-5)
+end
+local function counts()
+    local n=hits+misses
+    metrics[1].Text=tostring(hits);metrics[2].Text=tostring(misses)
+    metrics[3].Text=n==0 and "—" or string.format("%.1f%%",100*hits/n)
+    metrics[4].Text=tostring(n)
+    compactCount.Text=string.format("HIT  %d    MISS  %d",hits,misses)
 end
 local function show(s)
-    local text=string.format("%s   |   H %d  M %d",s,hits,misses)
-    if status.Text~=text then status.Text=text end
+    status.Text=s;counts()
 end
-on(toggle.Activated,function()
-    mode=mode=="AUTO" and "VIEW" or mode=="VIEW" and "OFF" or "AUTO"
+local function setMode(m)
+    mode=m
+    if mode=="AUTO" and (not ok or not vim) then mode="VIEW";show("Virtual input unavailable")
+    else show(mode=="OFF" and "Paused" or mode=="VIEW" and "Preview only — no input" or "Watching for TAP") end
     repaint()
-    show(mode=="OFF" and "Paused" or "Watching for TAP")
+end
+local function sliderAt(x)
+    local step=(x-track.AbsolutePosition.X)/math.max(track.AbsoluteSize.X,1)
+    lead=math.max(0,math.min(80,math.floor(step*20+.5)*4))
+    repaint()
+end
+local function begin(obj,kind)
+    if gesture or not px then return end
+    local isTouch=obj.UserInputType==Enum.UserInputType.Touch
+    if not isTouch and obj.UserInputType~=Enum.UserInputType.MouseButton1 then return end
+    if kind=="slide" and menu.Visible then return end
+    if kind=="move" then setMenu(false) end
+    gesture={obj=obj,touch=isTouch,kind=kind,x=obj.Position.X,y=obj.Position.Y,left=px,top=py}
+    if kind=="slide" then sliderAt(obj.Position.X) end
+end
+for _,area in ipairs({dragTitle,dragSide,miniDrag}) do
+    on(area.InputBegan,function(obj) begin(obj,"move") end)
+end
+on(slide.InputBegan,function(obj) begin(obj,"slide") end)
+on(input.InputChanged,function(obj)
+    local g=gesture
+    if not g or (g.touch and obj~=g.obj) or
+        (not g.touch and obj.UserInputType~=Enum.UserInputType.MouseMovement) then return end
+    if g.kind=="slide" then sliderAt(obj.Position.X)
+    else move(g.left+obj.Position.X-g.x,g.top+obj.Position.Y-g.y) end
 end)
-on(minus.Activated,function() lead=math.max(0,lead-4); repaint() end)
-on(plus.Activated,function() lead=math.min(80,lead+4); repaint() end)
-on(method.Activated,function() choice=choice%#methods+1; repaint() end)
-on(quit.Activated,function() clear();screen:Destroy() end)
-repaint()
-show("Watching for TAP")
-if not ok or not vim then mode="VIEW";repaint();show("Virtual input unavailable") end
+on(input.InputEnded,function(obj)
+    if gesture and (obj==gesture.obj or (not gesture.touch and obj.UserInputType==Enum.UserInputType.MouseButton1)) then
+        gesture=nil
+    end
+end)
+on(input.WindowFocusReleased,function() gesture=nil end)
+on(bounds:GetPropertyChangedSignal("AbsoluteSize"),resize)
+for i,tab in ipairs(tabs) do on(tab.Activated,function() page(i) end) end
+on(minimize.Activated,function() compact(true) end)
+on(restore.Activated,function() compact(false) end)
+on(close.Activated,function() clear();screen:Destroy() end)
+on(auto.Activated,function() setMode(mode=="AUTO" and "OFF" or "AUTO") end)
+on(preview.Activated,function() setMode(mode=="VIEW" and "OFF" or "VIEW") end)
+on(selectInput.Activated,function() setMenu(not menu.Visible) end)
+for i,item in ipairs(items) do
+    on(item.Activated,function() choice=i;setMenu(false);repaint() end)
+end
+on(minus.Activated,function() lead=math.max(0,lead-4);repaint() end)
+on(plus.Activated,function() lead=math.min(80,lead+4);repaint() end)
+on(reset.Activated,function() hits=0;misses=0;counts() end)
+page(1);compact(false);setMode(mode)
 
 -- Marker and CheckSection use the same angular coordinate system.
 -- The small center window is our own tolerance, not a server hitbox.
