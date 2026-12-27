@@ -1,0 +1,226 @@
+-- RaidTap 1.1 | Android (Delta) / PC (Potassium) | UI-only, experimental.
+-- Run inside the match. Reads the visible raid dial only. No network calls.
+-- Controls: AUTO / VIEW / OFF, lead - or +, input method, X unload.
+-- A sent input does not confirm that the game accepted the tap.
+local mode = "AUTO"
+local lead = 12 -- milliseconds
+local players = game:GetService("Players")
+if not players.LocalPlayer then players:GetPropertyChangedSignal("LocalPlayer"):Wait() end
+local player = players.LocalPlayer
+local pg = player:WaitForChild("PlayerGui")
+local input = game:GetService("UserInputService")
+local run = game:GetService("RunService")
+local gui = game:GetService("GuiService")
+local ok, vim = pcall(function() return game:GetService("VirtualInputManager") end)
+local methods={"Auto","Touch","Space","Mouse"}
+local choice=1
+local hits,misses=0,0
+local function wrap(d) return (d+180)%360-180 end
+local old = pg:FindFirstChild("RaidTapControl_v1")
+if old then old:Destroy() end
+local screen=Instance.new("ScreenGui")
+screen.Name="RaidTapControl_v1"
+screen.ResetOnSpawn=false
+screen.DisplayOrder=95
+screen.Parent=pg
+local links={}
+local function on(signal,cb)
+    local link=signal:Connect(cb)
+    table.insert(links,link)
+    return link
+end
+local function clear()
+    for _,link in ipairs(links) do link:Disconnect() end
+    links={}
+end
+on(screen.Destroying,clear)
+local bar=Instance.new("Frame")
+bar.Size=UDim2.fromOffset(248,58)
+bar.Position=UDim2.new(1,-255,0,6)
+bar.BackgroundColor3=Color3.fromRGB(18,23,32)
+bar.BackgroundTransparency=.08
+bar.BorderSizePixel=0
+bar.Parent=screen
+local function box(x,y,w,h,button)
+    local o=Instance.new(button and "TextButton" or "TextLabel")
+    o.Position=UDim2.fromOffset(x,y)
+    o.Size=UDim2.fromOffset(w,h)
+    o.BackgroundColor3=Color3.fromRGB(42,53,71)
+    o.BackgroundTransparency=button and .06 or 1
+    o.BorderSizePixel=0
+    o.Font=Enum.Font.GothamMedium
+    o.TextSize=12
+    o.TextColor3=Color3.fromRGB(235,240,250)
+    o.Text=""
+    o.Parent=bar
+    return o
+end
+local toggle=box(4,4,54,29,true)
+local minus=box(61,4,29,29,true)
+local value=box(91,4,41,29,false)
+local plus=box(133,4,29,29,true)
+local method=box(165,4,50,29,true)
+local quit=box(218,4,26,29,true)
+local status=box(2,34,244,22,false)
+minus.Text="-"; plus.Text="+"; quit.Text="X"
+local function repaint()
+    toggle.Text=mode
+    toggle.BackgroundColor3=mode=="AUTO" and Color3.fromRGB(17,118,88) or Color3.fromRGB(62,75,95)
+    value.Text=lead.."ms"
+    method.Text=methods[choice]
+end
+local function show(s)
+    local text=string.format("%s   |   H %d  M %d",s,hits,misses)
+    if status.Text~=text then status.Text=text end
+end
+on(toggle.Activated,function()
+    mode=mode=="AUTO" and "VIEW" or mode=="VIEW" and "OFF" or "AUTO"
+    repaint()
+    show(mode=="OFF" and "Paused" or "Watching for TAP")
+end)
+on(minus.Activated,function() lead=math.max(0,lead-4); repaint() end)
+on(plus.Activated,function() lead=math.min(80,lead+4); repaint() end)
+on(method.Activated,function() choice=choice%#methods+1; repaint() end)
+on(quit.Activated,function() clear();screen:Destroy() end)
+repaint()
+show("Watching for TAP")
+if not ok or not vim then mode="VIEW";repaint();show("Virtual input unavailable") end
+
+-- Marker and CheckSection use the same angular coordinate system.
+-- The small center window is our own tolerance, not a server hitbox.
+local function aim(a,t,marker,target,delay)
+    if t-a.born<.405 then
+        a.prev=marker; a.stamp=t
+        return false
+    end
+    local delta=wrap(marker-a.prev)
+    local dt=t-a.stamp
+    if dt<.001 or math.abs(delta)<.015 then return false end
+    a.prev=marker; a.stamp=t
+    if dt>.16 or math.abs(delta)>100 then
+        a.rate=nil
+        return false
+    end
+    local v=delta/dt
+    if math.abs(v)<8 or math.abs(v)>1600 then return false end
+    if a.rate and a.rate*v>0 then v=a.rate*.45+v*.55 end
+    a.rate=v
+    local raw=wrap(target-marker)
+    -- If the first center was already missed during the warmup, use the next lap.
+    if t-a.born < .55 and raw*(v>0 and 1 or -1)<-2 and math.abs(v)<500 then return false end
+    local nextError=wrap(raw-v*delay)*(v>0 and 1 or -1)
+    local window=math.min(7,math.max(.65,math.abs(v)*dt*.55))
+    -- No early tap outside the central band, even with a large lead setting.
+    local lastChance = (t-a.born)*math.abs(v)>340 and 12 or 8
+    return math.abs(raw)<=10 and nextError<=window and nextError>=-lastChance
+end
+
+local function shown(o)
+    while o and o~=pg do
+        if o:IsA("GuiObject") and not o.Visible then return false end
+        if o:IsA("ScreenGui") and not o.Enabled then return false end
+        o=o.Parent
+    end
+    return o==pg
+end
+
+local function press(area)
+    if input:GetFocusedTextBox() or gui.MenuIsOpen then return "Menu or chat open" end
+    if not ok or not vim then return "Input unavailable" end
+    local pos=area.AbsolutePosition+area.AbsoluteSize*.5
+    local layer=area:FindFirstAncestorWhichIsA("ScreenGui")
+    if layer and not layer.IgnoreGuiInset then pos=pos+gui:GetGuiInset() end
+    local x,y=math.floor(pos.X+.5),math.floor(pos.Y+.5)
+    local function signal(name,down)
+        if name=="Space" then
+            vim:SendKeyEvent(down,Enum.KeyCode.Space,false,game)
+        elseif name=="Touch" then
+            vim:SendTouchEvent(7,down and 0 or 2,x,y)
+        else
+            vim:SendMouseButtonEvent(x,y,0,down,game,0)
+        end
+    end
+    local options={methods[choice]}
+    if choice==1 then
+        options=input.TouchEnabled and {"Touch","Space","Mouse"} or {"Space","Mouse"}
+    end
+    for _,name in ipairs(options) do
+        local selected=name
+        -- Never retry a successfully dispatched down-event on this prompt.
+        if pcall(signal,selected,true) then
+            task.delay(.035,function()
+                if not pcall(signal,selected,false) and screen.Parent then
+                    mode="OFF"; repaint();show("Release failed")
+                end
+            end)
+            return selected.." sent"
+        end
+    end
+    return "Input blocked"
+end
+
+local areas={}
+local function addArea(o)
+    if o.Name=="PressArea" and o:IsA("GuiButton") then areas[o]=true end
+end
+on(pg.DescendantAdded,addArea)
+on(pg.DescendantRemoving,function(o) areas[o]=nil end)
+for _,o in ipairs(pg:GetDescendants()) do addArea(o) end
+
+local function getDial()
+    -- Fast path for the current raid. A matching dial may also live in other raids.
+    local layer=pg:FindFirstChild("RaidSkillCheckGui")
+    if layer then
+        local area=layer:FindFirstChild("PressArea",true)
+        if area then addArea(area) end
+    end
+    for area in pairs(areas) do
+        local root=area.Parent
+        if root and shown(area) then
+            local m=root:FindFirstChild("Marker")
+            local g=root:FindFirstChild("CheckSection")
+            if m and g and m:IsA("GuiObject") and g:IsA("GuiObject") then
+                return area,m,g,root:FindFirstChild("Feedback")
+            end
+        end
+    end
+end
+local current=nil
+local function tickDial()
+    if not screen.Parent then clear();return end
+    if mode=="OFF" then return end
+    local t=os.clock()
+    local area,marker,green,feedback=getDial()
+    if not area then current=nil;return end
+    if not current or current.area~=area or current.marker~=marker then
+        current={area=area,marker=marker,prev=marker.Rotation,stamp=t,born=t}
+        show("Tracking")
+    end
+    local a=current
+    if feedback and feedback.Visible then
+        local result=feedback:FindFirstChild("Result")
+        if result and result.Visible and not a.counted then
+            local msg=result.Text
+            if msg=="HIT!" or msg=="MISS!" then
+                a.sent=true;a.counted=true
+                if msg=="HIT!" then hits=hits+1 else misses=misses+1 end
+                show(msg)
+            end
+        end
+        if a.counted then return end
+    end
+    if a.sent or not marker.Visible or not green.Visible then return end
+    if area.AbsoluteSize.X<12 or area.AbsoluteSize.Y<12 then return end
+    if aim(a,t,marker.Rotation,green.Rotation,lead*.001) then
+        a.sent=true
+        if mode=="VIEW" then show("Preview - no input")
+        else show(press(area)) end
+    end
+end
+on(run.RenderStepped,function()
+    local worked,err=pcall(tickDial)
+    if not worked then
+        mode="OFF";current=nil;repaint();show("Paused - see log")
+        warn("RaidTap: "..tostring(err))
+    end
+end)
